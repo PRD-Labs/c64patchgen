@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PRD LABS
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tiny C64 test harness: 6502 core + KERNAL I/O traps + 1541-like file
 semantics (errors 62 FILE NOT FOUND / 63 FILE EXISTS on channel 15)
 + optional REU (17xx DMA registers at $DF00)."""

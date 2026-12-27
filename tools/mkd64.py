@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PRD LABS
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build a 35-track 1541 .d64 image: mkd64.py out.d64 "DISK NAME" ID file.prg[=NAME] ..."""
 import sys, os
 SPT = [21]*17 + [19]*7 + [18]*6 + [17]*5

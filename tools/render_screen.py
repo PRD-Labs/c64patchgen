@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PRD LABS
+# SPDX-License-Identifier: GPL-3.0-or-later
 import sys, os; sys.path.insert(0, os.path.dirname(__file__))
 from PIL import Image, ImageDraw, ImageFont
 from c64emu import Disk, run_prg, C64, load_prg

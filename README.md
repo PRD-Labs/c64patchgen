@@ -1,6 +1,6 @@
 # PRD LABS PATCH TOOLS: binary diff and patch for the Commodore 64
 
-**PATCHGEN 1.2 / PATCHAPPLY 1.2. Copyright (C) 2026 PRD LABS.**
+**PATCHGEN 1.2 / PATCHAPPLY 1.2. Copyright (C) 2026 PRD LABS. Licensed under the GNU GPL, version 3 or later.**
 
 ![PRD LABS logo as rendered in C64 characters](title_screen.png)
 
@@ -126,3 +126,21 @@ Cases covered:
 Every result was byte-identical, and every patch decoded correctly with the independent decoder.
 
 The emulator can't confirm real-hardware details, such as how the KERNAL screen editor ends a typed line or serial-bus timing. Please give it a first run on a scratch disk, or in VICE.
+
+## Licence
+Copyright (C) 2026 PRD LABS
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+The full licence text is in [`LICENSE`](LICENSE). Every source file carries the identifier `SPDX-License-Identifier: GPL-3.0-or-later`.

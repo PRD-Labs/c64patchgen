@@ -2,6 +2,21 @@
 ;  PATCHGEN  -  build a binary patch from ORIGINAL + MODIFIED   (ACME)
 ;  Copyright (C) 2026 PRD LABS
 ;
+;  This program is free software: you can redistribute it and/or modify
+;  it under the terms of the GNU General Public License as published by
+;  the Free Software Foundation, either version 3 of the License, or
+;  (at your option) any later version.
+;
+;  This program is distributed in the hope that it will be useful,
+;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;  GNU General Public License for more details.
+;
+;  You should have received a copy of the GNU General Public License
+;  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+;
+;  SPDX-License-Identifier: GPL-3.0-or-later
+;
 ;  Patch format (all multi-byte values little endian):
 ;    any byte except $80 ... data byte, written at the cursor, cursor+1
 ;    $80 $80             ... literal $80 data byte

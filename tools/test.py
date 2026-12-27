@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PRD LABS
+# SPDX-License-Identifier: GPL-3.0-or-later
 import sys, os, random, time
 sys.path.insert(0, os.path.dirname(__file__))
 from c64emu import Disk, run_prg

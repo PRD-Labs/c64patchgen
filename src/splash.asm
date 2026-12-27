@@ -1,5 +1,21 @@
 ; =====================================================================
-;  splash.asm  -  PRD LABS title screen            (C) 2026 PRD LABS
+;  splash.asm  -  PRD LABS title screen
+;  Copyright (C) 2026 PRD LABS
+;
+;  This program is free software: you can redistribute it and/or modify
+;  it under the terms of the GNU General Public License as published by
+;  the Free Software Foundation, either version 3 of the License, or
+;  (at your option) any later version.
+;
+;  This program is distributed in the hope that it will be useful,
+;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;  GNU General Public License for more details.
+;
+;  You should have received a copy of the GNU General Public License
+;  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+;
+;  SPDX-License-Identifier: GPL-3.0-or-later
 ;
 ;  Shows the PRD LABS logo (multicolor emblem + hi-res wordmark, built
 ;  from a custom character set) until a key is pressed or ~4 seconds
@@ -66,7 +82,7 @@ splash
         sta $DAE8,x
         inx
         bne .cl
-        ; emblem: rows 1..14, centred
+        ; emblem: rows 0..13, centred
         lda #<logo_emap
         sta .bm+1
         lda #>logo_emap
@@ -75,15 +91,15 @@ splash
         sta .bc+1
         lda #>logo_ecol
         sta .bc+2
-        lda #<(SCREEN+1*40+(40-LOGO_EW)/2)
+        lda #<(SCREEN+0*40+(40-LOGO_EW)/2)
         sta $FD
-        lda #>(SCREEN+1*40+(40-LOGO_EW)/2)
+        lda #>(SCREEN+0*40+(40-LOGO_EW)/2)
         sta $FE
         lda #LOGO_EW
         sta $FC
         lda #LOGO_EH
         jsr .blk
-        ; wordmark: rows 16..18, centred, colour table = all white
+        ; wordmark: rows 15..17, centred, colour table = all white
         lda #<logo_wmap
         sta .bm+1
         lda #>logo_wmap
@@ -92,9 +108,9 @@ splash
         sta .bc+1
         lda #>.white
         sta .bc+2
-        lda #<(SCREEN+16*40+(40-LOGO_WW)/2)
+        lda #<(SCREEN+15*40+(40-LOGO_WW)/2)
         sta $FD
-        lda #>(SCREEN+16*40+(40-LOGO_WW)/2)
+        lda #>(SCREEN+15*40+(40-LOGO_WW)/2)
         sta $FE
         lda #LOGO_WW
         sta $FC
@@ -103,10 +119,14 @@ splash
         ; text lines
         lda #<splash_title
         ldy #>splash_title
-        ldx #20
+        ldx #19
         jsr .line
         lda #<.copy
         ldy #>.copy
+        ldx #21
+        jsr .line
+        lda #<.gpl
+        ldy #>.gpl
         ldx #22
         jsr .line
         lda #<.key
@@ -227,6 +247,7 @@ splash
 .lx     rts
 
 .copy   !text "(C) 2026 PRD LABS",0
+.gpl    !text "FREE SOFTWARE: GPL V3+, NO WARRANTY",0
 .key    !text "PRESS ANY KEY",0
 .white  !fill LOGO_WW*LOGO_WH,1
 

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PRD LABS
+# SPDX-License-Identifier: GPL-3.0-or-later
 import sys, os; sys.path.insert(0, os.path.dirname(__file__))
 from test import *
 def gen_then_apply(name, o, m, gen_reu, app_reu):

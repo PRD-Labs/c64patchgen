@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PRD LABS
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Minimal two-pass 6502 assembler for an ACME-compatible subset.
 Supports: * = addr, label = expr, labels (optional colon), !zone, .local labels,
 !byte/!by, !word/!wo, !text/!tx (raw), !fill, !source, expressions with
