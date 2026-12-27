@@ -1,6 +1,6 @@
 # PRD LABS PATCH TOOLS: binary diff and patch for the Commodore 64
 
-**PATCHGEN 1.2 / PATCHAPPLY 1.2. Copyright (C) 2026 PRD LABS. Licensed under the GNU GPL, version 3 or later.**
+**PATCHGEN 1.2 / PATCHAPPLY 1.2. Copyright (C) 2026 PRD LABS. Licensed under the GNU GPL, version 3 or later. The PRD LABS name and logo are not covered by the GPL: see [`TRADEMARKS.md`](TRADEMARKS.md).**
 
 ![PRD LABS logo as rendered in C64 characters](title_screen.png)
 
@@ -144,3 +144,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 The full licence text is in [`LICENSE`](LICENSE). Every source file carries the identifier `SPDX-License-Identifier: GPL-3.0-or-later`.
+
+### PRD LABS name and logo
+The PRD LABS name and logo stay the property of PRD LABS and are **not** licensed under the GPL. This applies to `tools/prd_labs_logo.jpg`, `title_screen.png`, `src/splash_data.asm`, and the logo as built into the programs. This is an additional term under section 7(e) of GPLv3.
+
+You may redistribute unmodified copies with the logo. A modified version must remove or replace the logo and title screen, and must not present itself as a PRD LABS release. See [`TRADEMARKS.md`](TRADEMARKS.md) for the details.

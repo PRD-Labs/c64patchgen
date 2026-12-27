@@ -24,6 +24,9 @@
 ;  screen, colour RAM, $3800-$3FFF and zero page $02, $FB-$FE.
 ;
 ;  Each program defines splash_title (ASCII, 0-terminated).
+;
+;  This code is GPL-3.0-or-later.  The logo data it shows
+;  (splash_data.asm) is not: see TRADEMARKS.md.
 ; =====================================================================
 
 SPL_CHARSET = $3800             ; custom chars: 0-63 ROM copy, 64+ logo
