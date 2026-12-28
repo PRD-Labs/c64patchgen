@@ -168,6 +168,21 @@ sv_d018  = V+86
         !byte $00,$00,$00
 
 ; =====================================================================
+; ---------------------------------------------------------------------
+; entry
+;   Program start (SYS 2061 from the BASIC line). Saves the screen
+;   state, shows the title screen, saves zero page $02-$8F, switches
+;   to PRD LABS colours and banks out BASIC ROM, then jumps to main.
+;
+;   In:      Called from BASIC.
+;   Out:     Does not return here: continues at main (in each program
+;            file).
+;   Changes: Everything. Sets saved_sp, saved01,
+;            sv_d020/d021/286/d018, zpsave, $01 = $36,
+;            border/background black, text colour white.
+;   Notes:   The title screen code and data sit at $1900+, so nothing
+;            may write there (variables, buffers) until splash has
+;            returned.
 !zone entry
 entry
         lda $D020               ; keep the screen state on the stack:
@@ -209,7 +224,17 @@ entry
         jmp main
 
 ; ---------------------------------------------------------------------
-; cleanup: close everything, restore machine state, return to BASIC
+; cleanup
+;   Ends the program: closes every file and puts the machine back the
+;   way BASIC left it. main JMPs here when done; fatal JMPs here on
+;   errors.
+;
+;   In:      saved_sp, saved01, sv_* and zpsave as set by entry.
+;   Out:     Returns to BASIC (RTS on the stack frame entry was
+;            called with).
+;   Changes: Everything. Closes logical files 4, 3, 2 and 15;
+;            restores $01, screen colours, $D018 and zero page
+;            $02-$8F.
 !zone cleanup
 cleanup 
         ldx saved_sp
@@ -242,7 +267,13 @@ cleanup
         rts
 
 ; ---------------------------------------------------------------------
-; fatal: JSR fatal / !text "MESSAGE",0  - prints message and aborts
+; fatal
+;   Prints an error message and aborts the program.
+;
+;   In:      Called as JSR fatal followed by !text "MESSAGE",0.
+;   Out:     Never returns: prints the message on its own line, then
+;            JMPs to cleanup.
+;   Changes: A, X, Y, sptr.
 !zone fatal
 fatal 
         jsr CLRCHN
@@ -259,7 +290,16 @@ fatal
         jmp cleanup
 
 ; ---------------------------------------------------------------------
-; pinl: JSR pinl / !text "...",0  - print inline string
+; pinl
+;   Prints the zero-terminated string that follows the JSR, then
+;   carries on after it.
+;
+;   In:      Called as JSR pinl followed by !text "...",0. The text
+;            is PETSCII and may contain control codes (13 = RETURN,
+;            colours).
+;   Out:     Execution continues with the instruction after the 0
+;            byte.
+;   Changes: A, Y, sptr.
 !zone pinl
 pinl 
         pla
@@ -274,13 +314,26 @@ pinl
         pha
         rts
 
+; ---------------------------------------------------------------------
+; inc_sptr
+;   Adds 1 to the 16-bit pointer sptr.
+;
+;   In:      sptr.
+;   Out:     sptr + 1.
+;   Changes: sptr and flags only (A, X, Y are kept).
 inc_sptr 
         inc sptr
         bne .x
         inc sptr+1
 .x      rts
 
-; prs: print zero-terminated string at (sptr); sptr is left on the 0
+; ---------------------------------------------------------------------
+; prs
+;   Prints a zero-terminated string.
+;
+;   In:      sptr = address of the string.
+;   Out:     String printed; sptr points at its terminating 0.
+;   Changes: A, Y, sptr.
 !zone prs
 prs 
 .l      ldy #0
@@ -292,7 +345,14 @@ prs
 .d      rts
 
 ; ---------------------------------------------------------------------
-; prdec: print 24-bit unsigned value in num (destroys num)
+; prdec
+;   Prints a 24-bit unsigned number in decimal, without leading zeros
+;   (0 prints as "0").
+;
+;   In:      num (3 bytes, low byte first).
+;   Out:     Number printed at the cursor.
+;   Changes: A, X, num (destroyed), tmp, tmp2, pd_nz, pd_d, pd_x. Y
+;            is kept.
 !zone prdec
 prdec 
         lda #0
@@ -344,7 +404,14 @@ p10     !byte $80,$96,$98       ; 10000000
         !byte $0A,$00,$00       ; 10
         !byte $01,$00,$00       ; 1
 
-; prlen: print reader X length followed by " BYTES"
+; ---------------------------------------------------------------------
+; prlen
+;   Prints how many bytes a reader has read, as "nnn BYTES" and
+;   RETURN.
+;
+;   In:      X = reader (0 or 1).
+;   Changes: A, X, Y, num, tmp, tmp2, sptr.
+;   Notes:   Falls through into prnum_bytes.
 !zone prlen
 prlen 
         lda rd_l0,x
@@ -353,6 +420,14 @@ prlen
         sta num+1
         lda rd_l2,x
         sta num+2
+
+; ---------------------------------------------------------------------
+; prnum_bytes
+;   Prints num in decimal followed by " BYTES" and RETURN. Second
+;   entry point of prlen.
+;
+;   In:      num (3 bytes).
+;   Changes: A, X, Y, num, tmp, tmp2, sptr.
 prnum_bytes 
         jsr prdec
         jsr pinl
@@ -360,7 +435,17 @@ prnum_bytes
         rts
 
 ; ---------------------------------------------------------------------
-; getname: X = name slot (0..2). Reads a line from the keyboard.
+; getname
+;   Reads a file name typed at the keyboard (KERNAL line input), then
+;   moves to the next screen line.
+;
+;   In:      X = name slot 0..2 (buffers NAME0..NAME2). The prompt is
+;            already printed.
+;   Out:     Name stored in the slot's buffer, length in nlen,x; X =
+;            slot. Characters beyond MAXNAME (38) are ignored.
+;   Changes: A, X, Y, sptr, in_n, gn_x.
+;   Notes:   Aborts with NO FILE NAME - CANCELLED if nothing was
+;            typed.
 !zone getname
 getname 
         stx gn_x
@@ -394,11 +479,20 @@ nm_lo   !byte <NAME0,<NAME1,<NAME2
 nm_hi   !byte >NAME0,>NAME1,>NAME2
 
 ; ---------------------------------------------------------------------
-; open_file: A = logical file (also used as secondary address)
-;            X = name slot, Y = suffix (0 none, 1 ",S,W", 2 ",P,W")
-; If the typed name already contains a comma (e.g. "NAME,S") a write
-; suffix becomes just ",W".  Aborts on any drive error.  Files are never
-; opened with "@" so an existing file can never be overwritten.
+; open_file
+;   Opens a file on the current drive and checks the drive's status.
+;   Files are never opened with "@", so an existing file can never be
+;   overwritten: the drive answers 63,FILE EXISTS instead.
+;
+;   In:      A = logical file number (also used as the secondary
+;            address). X = name slot (0..2). Y = suffix: 0 none
+;            (read), 1 ",S,W" (new SEQ file), 2 ",P,W" (new PRG
+;            file). If the typed name already has a comma (e.g.
+;            "NAME,S") a write suffix becomes just ",W".
+;   Out:     File open and the drive reported no error.
+;   Changes: A, X, Y, sptr, OPNBUF, of_lfn, of_suf, of_len, of_comma.
+;   Notes:   On a drive error prints it and JMPs to cleanup; aborts
+;            with DEVICE NOT PRESENT if OPEN fails.
 !zone open_file
 open_file 
         sta of_lfn
@@ -456,11 +550,25 @@ sufdata !byte 0
         !text ",P,W",0
         !text ",W",0
 
+; ---------------------------------------------------------------------
+; devnp
+;   Aborts with DEVICE NOT PRESENT.
+;
+;   In:      JMP here (it never returns).
 devnp   jsr fatal
         !text "DEVICE NOT PRESENT",0
 
 ; ---------------------------------------------------------------------
-; read_ds: read drive status line into DSBUF
+; read_ds
+;   Reads the drive's status line (e.g. "00, OK,00,00") from the
+;   command channel.
+;
+;   In:      Command channel (logical file 15) open, see init_io.
+;   Out:     DSBUF holds the line, RETURN included, 0-terminated (at
+;            most 38 characters kept); ds_n = number kept.
+;   Changes: A, X, Y.
+;   Notes:   Aborts with DEVICE NOT PRESENT if the drive does not
+;            answer.
 !zone read_ds
 read_ds 
         ldx #LFN_CMD
@@ -489,7 +597,14 @@ read_ds
         sta DSBUF,y
         rts
 
-; check_ds: C=0 if drive status is 0x/1x, otherwise prints it, C=1
+; ---------------------------------------------------------------------
+; check_ds
+;   Reads the drive status and says whether it is an error.
+;
+;   In:      Command channel open.
+;   Out:     C=0: status starts with 0 or 1 (no error). C=1: error;
+;            "DISK ERROR: " and the status line have been printed.
+;   Changes: A, X, Y, sptr.
 !zone check_ds
 check_ds 
         jsr read_ds
@@ -511,7 +626,16 @@ check_ds
         rts
 
 ; ---------------------------------------------------------------------
-; init_io: pick device, open command channel, detect REU
+; init_io
+;   Chooses the drive, opens its command channel, detects the REU and
+;   prints a "DRIVE n   REU: ..." line.
+;
+;   In:      FA ($BA) = last used device.
+;   Out:     dev = drive number (FA, or 8 if FA is below 8); logical
+;            file 15 open; reu_banks set.
+;   Changes: A, X, Y, num, tmp, tmp2, sptr, DSBUF and the REU
+;            variables.
+;   Notes:   Aborts with DEVICE NOT PRESENT if there is no drive.
 !zone init_io
 init_io 
         lda FA
@@ -560,8 +684,17 @@ init_io
 
 ; ---------------------------------------------------------------------
 ; REU
+
+; ---------------------------------------------------------------------
+; reu_dma
+;   Runs one REU transfer. The CPU is halted until it is done.
+;
+;   In:      A = command (CMD_STASH: C64 to REU, CMD_FETCH: REU to
+;            C64). reu_c = C64 address, reu_a = REU address (3
+;            bytes), reu_len = length (0 = 64K).
+;   Out:     Transfer complete.
+;   Changes: A. X and Y are kept.
 !zone reu
-; reu_dma: A = command. Uses reu_c, reu_a, reu_len. Preserves X,Y.
 reu_dma 
         pha
         lda reu_c
@@ -585,7 +718,15 @@ reu_dma
         sta REU_CMD
         rts
 
-; reu_detect: sets reu_banks (0 = none, max 128 = 8 MB)
+; ---------------------------------------------------------------------
+; reu_detect
+;   Detects a 17xx-style REU and measures it.
+;
+;   Out:     reu_banks = number of 64K banks (0 = no REU, at most 128
+;            = 8 MB).
+;   Changes: A, X, reu_c, reu_a, reu_len, reu_tmp.
+;   Notes:   Writes a tag byte at the start of each bank it probes,
+;            so data already in the REU is disturbed.
 reu_detect 
         lda #0
         sta reu_banks
@@ -639,8 +780,16 @@ reu_detect
 
 ; ---------------------------------------------------------------------
 ; Readers: buffered sequential input. X = reader (0 or 1)
+
+; ---------------------------------------------------------------------
+; rd_reset
+;   Prepares a reader for a freshly opened file: empty buffer, length
+;   and checksum zero.
+;
+;   In:      X = reader: 0 uses logical file 2 and buffer $1D00, 1
+;            uses logical file 3 and buffer $1E00.
+;   Changes: A. X and Y are kept.
 !zone readers
-; rd_reset: X = reader
 rd_reset 
         lda #0
         sta rd_cnt,x
@@ -659,7 +808,17 @@ rd_reset
 rd_lfns !byte LFN_IN0,LFN_IN1
 rd_bufs !byte RBUF0,RBUF1
 
-; rd_byte: X = reader. A = byte, C=0; C=1 at end of file. Keeps X.
+; ---------------------------------------------------------------------
+; rd_byte
+;   Returns the next byte of a reader's file, refilling its buffer
+;   from disk when empty. Every byte returned is added to the
+;   reader's length (rd_l0-2) and 16-bit sum (rd_sl/sh).
+;
+;   In:      X = reader; its file open and the reader reset.
+;   Out:     C=0 and A = byte, or C=1 at the end of the file.
+;   Changes: A, Y, rptr. X is kept.
+;   Notes:   Aborts on a read error or when RUN/STOP is pressed (via
+;            rd_fill).
 rd_byte 
         lda rd_idx,x
         cmp rd_cnt,x
@@ -693,7 +852,17 @@ rd_byte
 .end    sec
         rts
 
-; rd_fill: load up to 255 bytes into reader X's buffer
+; ---------------------------------------------------------------------
+; rd_fill
+;   Reads up to 255 bytes from a reader's file into its buffer.
+;
+;   In:      X = reader.
+;   Out:     rd_cnt,x = bytes read (0 if the file was already
+;            finished), rd_idx,x = 0, rd_eof,x = 1 once the end of
+;            the file was reached; X = reader.
+;   Changes: A, Y, rptr, rd_n, rd_cur, rd_st.
+;   Notes:   Aborts with I/O ERROR on a read error, or BREAK on
+;            RUN/STOP.
 rd_fill 
         stx rd_cur
         lda #0
@@ -737,10 +906,21 @@ rd_fill
         sta rd_cnt,x
         rts
 
+; ---------------------------------------------------------------------
+; ioerr
+;   Prints the drive status, then aborts with I/O ERROR.
+;
+;   In:      JMP here (it never returns).
 ioerr   jsr CLRCHN
         jsr check_ds
         jsr fatal
         !text "I/O ERROR",0
+
+; ---------------------------------------------------------------------
+; brk_abort
+;   Aborts with BREAK - STOPPED BY USER.
+;
+;   In:      JMP here (it never returns).
 brk_abort 
         jsr CLRCHN
         jsr fatal
@@ -748,6 +928,12 @@ brk_abort
 
 ; ---------------------------------------------------------------------
 ; Writer: buffered output to LFN_OUT, keeps length + 16-bit sum
+
+; ---------------------------------------------------------------------
+; wr_reset
+;   Prepares the writer: empty buffer, length and checksum zero.
+;
+;   Changes: A. X and Y are kept.
 !zone writer
 wr_reset 
         lda #0
@@ -759,7 +945,16 @@ wr_reset
         sta wr_l2
         rts
 
-; wr_byte: A = byte. Preserves A, X, Y.
+; ---------------------------------------------------------------------
+; wr_byte
+;   Adds one byte to the output file. Bytes are collected in WRBUF
+;   and written 256 at a time; length (wr_l0-2) and 16-bit sum
+;   (wr_sl/sh) are updated.
+;
+;   In:      A = byte. Output file (logical file 4) open, writer
+;            reset.
+;   Changes: Nothing: A, X and Y are kept.
+;   Notes:   Aborts on a write error.
 wr_byte 
         stx wr_sx
         sty wr_sy
@@ -784,7 +979,16 @@ wr_byte
         ldy wr_sy
         rts
 
-; wr_flush: write buffer from 0 up to (not incl.) wr_n; wr_n=0 means 256
+; ---------------------------------------------------------------------
+; wr_flush
+;   Writes the buffered bytes WRBUF[0 .. wr_n-1] to the output file;
+;   wr_n = 0 means all 256.
+;
+;   In:      wr_n = number of bytes; output file open.
+;   Out:     Bytes written. wr_n is left as it was (the caller resets
+;            it).
+;   Changes: A, X, Y, wr_i.
+;   Notes:   Aborts with I/O ERROR if the output cannot be selected.
 wr_flush 
         ldx #LFN_OUT
         jsr CHKOUT
@@ -802,6 +1006,12 @@ wr_flush
         jsr CLRCHN
         rts
 
+; ---------------------------------------------------------------------
+; wr_final
+;   Writes whatever is still waiting in the output buffer.
+;
+;   Out:     Buffer written; wr_n = 0.
+;   Changes: A, X, Y, wr_i.
 !zone wr_final
 wr_final 
         lda wr_n
@@ -811,8 +1021,16 @@ wr_final
         sta wr_n
 .x      rts
 
+; ---------------------------------------------------------------------
+; close_out
+;   Finishes the output file: writes the rest of the buffer, closes
+;   the file and checks the drive status.
+;
+;   Out:     Output file complete and closed.
+;   Changes: A, X, Y, wr_i, sptr.
+;   Notes:   Aborts with WRITING FAILED if the drive reports an error
+;            (e.g. 72,DISK FULL).
 !zone close_out
-; close_out: flush, close output, verify drive status
 close_out 
         jsr wr_final
         lda #LFN_OUT
@@ -826,8 +1044,15 @@ close_out
 ; ---------------------------------------------------------------------
 ; Stores: a file image held in RAM or REU, read through a 256 byte
 ; page window.  X = 0 or 4 selects the store; position is pos,x (24 bit).
+
+; ---------------------------------------------------------------------
+; st_ram
+;   Sets up a store to hold a file in C64 RAM.
+;
+;   In:      X = store (0 or 4). A = first RAM page to use.
+;   Out:     Store may use pages up to $CF; its page cache is empty.
+;   Changes: A. X and Y are kept.
 !zone stores
-; st_ram: X = store, A = first RAM page
 st_ram 
         sta st_bplo,x
         lda #0
@@ -840,7 +1065,15 @@ st_ram
         sta st_cphi,x
         rts
 
-; st_reu: X = store, A/Y = first REU page lo/hi
+; ---------------------------------------------------------------------
+; st_reu
+;   Sets up a store to hold a file in the REU.
+;
+;   In:      X = store (0 or 4). A/Y = first REU page, low/high byte
+;            (page = 256 bytes, so A/Y = REU address / 256).
+;   Out:     Store may use the REU up to its end; its 256-byte window
+;            is $1B00 (store 0) or $1C00 (store 4); page cache empty.
+;   Changes: A. X and Y are kept.
 st_reu 
         sta st_bplo,x
         tya
@@ -860,7 +1093,19 @@ st_reu
         sta st_cphi,x
         rts
 
-; fetch: X = store. Returns byte at pos,x in A. Keeps X.
+; ---------------------------------------------------------------------
+; fetch
+;   Reads one byte from a store. RAM stores are read in place; REU
+;   stores fetch the 256-byte page holding the byte into their window
+;   first, unless it is already there.
+;
+;   In:      X = store (0 or 4). pos,x (3 bytes) = offset in the
+;            file. The offset is not checked: it must be below the
+;            loaded length.
+;   Out:     A = byte.
+;   Changes: A, ptr,x, f_lo, f_hi, the store's cached page; for the
+;            REU also reu_c, reu_a, reu_len and the window. X and Y
+;            are kept.
 fetch 
         lda pos+1,x
         clc
@@ -904,8 +1149,21 @@ fetch
         jsr reu_dma
         jmp .hit
 
-; store_load: X = store, ld_rd = reader. Reads the whole file into the
-; store.  C=1 if it did not fit.  On return ld_pg = next free page.
+; ---------------------------------------------------------------------
+; store_load
+;   Reads a whole file from a reader into a store, a page at a time,
+;   printing a dot every 1K.
+;
+;   In:      X = store, already set up by st_ram or st_reu. ld_rd =
+;            reader, with its file open and the reader reset.
+;   Out:     X = store. C=0: whole file loaded; ld_pg = first free
+;            page after it. C=1: it did not fit; the store holds the
+;            first part (whole pages), the next byte has been read
+;            into ld_first, and the reader is positioned after that
+;            byte.
+;   Changes: A, Y, lptr, ld_st, ld_pg, ld_y, ld_first, REU variables.
+;   Notes:   The file's length and checksum are counted by the reader
+;            (rd_l0-2, rd_sl/sh).
 store_load 
         stx ld_st
         lda #$FF
@@ -987,7 +1245,16 @@ store_load
         jsr reu_dma
 .fx     rts
 
-; reopen: X = reader. Close and reopen its file, reset the reader.
+; ---------------------------------------------------------------------
+; reopen
+;   Closes a reader's file and opens it again, so it can be read from
+;   the start.
+;
+;   In:      X = reader; its name is in the name slot of the same
+;            number.
+;   Out:     X = reader; file open; reader reset.
+;   Changes: A, Y, tmp3, sptr, OPNBUF.
+;   Notes:   Aborts on a drive error.
 !zone reopen
 reopen 
         stx tmp3
@@ -1000,7 +1267,12 @@ reopen
         ldx tmp3
         jmp rd_reset
 
-; where_str: print "RAM", "REU" for store X
+; ---------------------------------------------------------------------
+; prwhere
+;   Prints where a store keeps its file: "RAM" or "REU".
+;
+;   In:      X = store (0 or 4).
+;   Changes: A, Y, sptr.
 !zone where
 prwhere 
         lda st_type,x

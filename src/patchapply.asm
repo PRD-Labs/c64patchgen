@@ -44,6 +44,19 @@ pbb     = $57
 partial = $58                   ; 1 = original only partly in memory
 nrew    = $59                   ; 2  number of rewinds
 
+; ---------------------------------------------------------------------
+; main
+;   PATCHAPPLY main flow: asks for the three file names, opens the
+;   files (the output is created as a new file), holds as much of the
+;   original as fits in REU or RAM (the rest is read from disk when
+;   needed), then decodes the patch record by record. At the end
+;   record it copies the unchanged tail, closes the output and checks
+;   both the original and the result against the lengths and
+;   checksums in the patch.
+;
+;   In:      JMPed to from entry.
+;   Out:     Never returns: ends at cleanup.
+;   Notes:   An unknown record type aborts with BAD PATCH DATA.
 !zone main
 main
         jsr pinl
@@ -291,7 +304,12 @@ main
         jmp cleanup
 
 ; ---------------------------------------------------------------------
-; getp: next patch byte or abort
+; getp
+;   Returns the next byte of the patch file.
+;
+;   Out:     A = byte; X = 1.
+;   Changes: A, X, Y, rptr.
+;   Notes:   Aborts with PATCH FILE IS TRUNCATED if the patch ends.
 !zone getp
 getp
         ldx #1
@@ -301,11 +319,23 @@ getp
 .t      jsr fatal
         !text "PATCH FILE IS TRUNCATED",0
 
+; ---------------------------------------------------------------------
+; badpatch
+;   Aborts with BAD PATCH DATA.
+;
+;   In:      JMP here (it never returns).
 badpatch
         jsr fatal
         !text "BAD PATCH DATA",0
 
-; readtgt: Y = number of bytes (1..4) -> tgt (rest zeroed)
+; ---------------------------------------------------------------------
+; readtgt
+;   Reads a little-endian number of 1 to 4 bytes from the patch.
+;
+;   In:      Y = number of bytes.
+;   Out:     tgt (4 bytes) = the number; bytes not read are 0.
+;   Changes: A, X, Y, ecnt, tmp3.
+;   Notes:   Aborts if the patch ends early (via getp).
 readtgt
         sty ecnt
         lda #0
@@ -324,7 +354,14 @@ readtgt
         rts
 
 ; ---------------------------------------------------------------------
-; out_byte: write A to output, advance cursor
+; out_byte
+;   Writes one byte to the output file and advances the output cursor
+;   aP. Every 1K it prints a dot and checks RUN/STOP.
+;
+;   In:      A = byte.
+;   Out:     aP + 1.
+;   Changes: A, and X/Y when the dot is printed.
+;   Notes:   Aborts with BREAK if RUN/STOP is pressed.
 !zone out_byte
 out_byte
         jsr wr_byte
@@ -344,7 +381,15 @@ out_byte
 .x      rts
 
 ; ---------------------------------------------------------------------
-; fill_to: copy original bytes from aP up to tgt (unchanged region)
+; fill_to
+;   Copies the unchanged bytes of the original, from the cursor aP up
+;   to offset tgt, to the output.
+;
+;   In:      tgt (4 bytes) = offset to fill up to; aP = cursor.
+;   Out:     aP = tgt.
+;   Changes: A, X, Y, oq and the original's read position.
+;   Notes:   Aborts with BAD PATCH DATA if tgt is 16 MB or more, or
+;            behind the cursor; aborts if the original is too short.
 !zone fill_to
 fill_to
         lda tgt+3
@@ -380,7 +425,18 @@ fill_to
 .bad    jmp badpatch
 
 ; ---------------------------------------------------------------------
-; orig_at: A = byte of the original at offset oq
+; orig_at
+;   Returns the byte of the original at offset oq. Offsets below CL
+;   come from the copy in REU/RAM. Others (only when the original was
+;   too big to hold) come from the still-open file: it skips forward
+;   to oq, or reopens the file first (rewind) if oq is behind the
+;   read point.
+;
+;   In:      oq (3 bytes) = offset.
+;   Out:     A = byte.
+;   Changes: A, X, Y, pos (store 0), os_pos, pbv.
+;   Notes:   Aborts with ORIGINAL IS SHORTER THAN PATCH EXPECTS if oq
+;            is past the end of the original.
 !zone orig_at
 orig_at
         lda oq+2                ; in the memory copy?
@@ -424,7 +480,16 @@ orig_at
 .sk     jsr os_next
         jmp .fwd
 
-; os_next: next byte of the disk stream of the original
+; ---------------------------------------------------------------------
+; os_next
+;   Returns the next byte of the original as read from disk: the byte
+;   held back after loading (pbb), if any, otherwise the next byte
+;   from the file.
+;
+;   Out:     A = byte; os_pos + 1.
+;   Changes: A, X, Y, pbv, os_pos, rptr.
+;   Notes:   Aborts with ORIGINAL IS SHORTER THAN PATCH EXPECTS at
+;            the end of the file.
 os_next
         lda pbv
         beq .r
@@ -442,7 +507,14 @@ os_next
         inc os_pos+2
 .x      rts
 
-; rewind: reopen the original and start reading it from offset 0
+; ---------------------------------------------------------------------
+; rewind
+;   Reopens the original so it can be read again from the start.
+;   Prints "<" and counts the rewind for the final report.
+;
+;   Out:     os_pos = 0; no byte held back (pbv = 0); nrew + 1.
+;   Changes: A, X, Y, tmp3, sptr, OPNBUF.
+;   Notes:   Aborts on a drive error.
 rewind
         lda #'<'
         jsr CHROUT
@@ -458,11 +530,26 @@ rewind
         inc nrew+1
 .x2     rts
 
+; ---------------------------------------------------------------------
+; nofit
+;   Aborts with ORIGINAL IS SHORTER THAN PATCH EXPECTS.
+;
+;   In:      JMP here (it never returns).
 nofit   jsr fatal
         !text "ORIGINAL IS SHORTER THAN PATCH EXPECTS",0
 
 ; ---------------------------------------------------------------------
-; do_move: $80 $40 s s s s l l  - copy l bytes from original offset s
+; do_move
+;   Carries out a block-move record: reads the source offset (4
+;   bytes) and length (2 bytes) from the patch, then copies that many
+;   bytes of the original, starting at the source offset, to the
+;   output.
+;
+;   In:      Patch positioned just after the $80 $40 of the record.
+;   Out:     aP advanced by the length.
+;   Changes: A, X, Y, tgt, oq, cL.
+;   Notes:   Aborts with BAD PATCH DATA if the source offset is 16 MB
+;            or more, or if the original is too short.
 !zone do_move
 do_move
         ldy #4

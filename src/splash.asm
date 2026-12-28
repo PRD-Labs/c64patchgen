@@ -35,6 +35,21 @@ SCREEN      = $0400
 
 !source "splash_data.asm"        ; logo characters and maps
 
+; ---------------------------------------------------------------------
+; splash
+;   Shows the PRD LABS title screen: copies the ROM font (characters
+;   0-63) and the logo characters to $3800, draws the emblem, the
+;   wordmark and the text lines, switches to multicolour characters
+;   and waits for a key or about 4 seconds (255 jiffies).
+;
+;   In:      Called from entry before anything else. splash_title =
+;            the program's name line (ASCII, 0-terminated).
+;   Out:     Normal character mode back ($D016 multicolour off, $D018
+;            restored); keyboard buffer empty. The screen still holds
+;            the logo codes until the program clears it.
+;   Changes: A, X, Y, $02, $FB-$FE, screen RAM, colour RAM,
+;            $3800-$3FFF, $D020-$D023.
+;   Notes:   Lives at $1900+ and must only run once, at start-up.
 !zone splash
 splash
         lda #0
@@ -174,8 +189,19 @@ splash
         sta $C6
         rts
 
-; .blk: draw A rows of $FC chars from the map/colour tables patched into
-; .bm/.bc, starting at screen address ($FD)
+; ---------------------------------------------------------------------
+; .blk
+;   Draws a rectangle of characters from a map table and a colour
+;   table.
+;
+;   In:      A = number of rows. $FC = width. $FD/$FE = screen
+;            address of the top left. The map and colour table
+;            addresses are patched into the operands of .bm and .bc
+;            (self-modifying code).
+;   Out:     Characters and colours stored; $FD/$FE moved down by the
+;            rows drawn.
+;   Changes: A, X, Y, $FB, $FD, $FE.
+;   Notes:   At most 256 characters per call (X indexes the tables).
 .blk    sta $FB
         ldx #0
 .br     ldy #0
@@ -204,7 +230,17 @@ splash
         bne .br
         rts
 
-; .line: A/Y = ASCII string, X = row. Centred, white, hi-res.
+; ---------------------------------------------------------------------
+; .line
+;   Prints one line of text, centred, in the ROM font.
+;
+;   In:      A/Y = address (low/high) of an ASCII string,
+;            0-terminated, upper case, at most 40 characters. X =
+;            screen row (0-24).
+;   Out:     Screen codes stored in the row.
+;   Changes: A, X (= 0), Y, $FB-$FE.
+;   Notes:   Sets no colours: it relies on colour RAM being white
+;            already.
 .line   sta $FB
         sty $FC
         lda #<SCREEN

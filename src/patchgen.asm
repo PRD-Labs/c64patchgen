@@ -63,6 +63,16 @@ hs_hi   = $68
 ring    = $19E8                 ; 8 bytes (RAM)
 hmask   = $71                   ; index every (hmask+1)th position
 
+; ---------------------------------------------------------------------
+; main
+;   PATCHGEN main flow: asks for the three file names, opens the
+;   files (the patch file is created first, so an existing name fails
+;   before any slow work), loads both files if they fit (load_both),
+;   indexes the original for move detection (build_hash), writes the
+;   patch (generate), closes it and prints the statistics.
+;
+;   In:      JMPed to from entry.
+;   Out:     Never returns: ends at cleanup.
 !zone main
 main 
         jsr pinl
@@ -170,7 +180,18 @@ main
         jmp cleanup
 
 ; ---------------------------------------------------------------------
-; load_both: try to hold both files in REU/RAM.  Sets mode, OL, ML.
+; load_both
+;   Tries to hold both files in memory, so that moved blocks can be
+;   detected. With an REU: original then modified in the REU; if the
+;   REU fills up, the modified file goes to C64 RAM instead. Without
+;   an REU: both in C64 RAM $4000-$CFFF.
+;
+;   In:      Readers 0 (original) and 1 (modified) open and reset.
+;   Out:     mode = 0: original in store 0, modified in store 4, OL
+;            and ML = their lengths, both files read to the end. mode
+;            = 1: no room; both files reopened from the start, to be
+;            compared straight from disk.
+;   Changes: A, X, Y and the store and reader variables.
 !zone load_both
 load_both 
         jsr pinl
@@ -251,6 +272,15 @@ load_both
 ; Sliding by one byte: h = rol16(h,2) XOR outgoing XOR incoming
 ; (the outgoing byte has been rotated 16 bits = back where it started).
 ; The table index is the low 12 bits.
+
+; ---------------------------------------------------------------------
+; rol2
+;   Rotates the 16-bit rolling hash hs_hi:hs_lo left by 2 bits (bit
+;   15 goes round to bit 0).
+;
+;   In:      hs_lo, hs_hi.
+;   Out:     hs_lo, hs_hi rotated.
+;   Changes: A; X = 0. Y is kept.
 !zone hash
 rol2    ldx #2
 .r      lda hs_hi
@@ -261,7 +291,16 @@ rol2    ldx #2
         bne .r
         rts
 
-; hash_ptr: lptr -> HASHLO row, Y = column, from hs_lo/hs_hi
+; ---------------------------------------------------------------------
+; hash_ptr
+;   Points at the hash-table entry for the current hash. The table
+;   has 4096 entries: low bytes at HASHLO ($2000), high bytes at
+;   HASHHI ($3000), indexed by the low 12 bits of the hash.
+;
+;   In:      hs_lo, hs_hi.
+;   Out:     Entry low byte at (lptr),y; high byte at the same place
+;            + $1000.
+;   Changes: A, Y, lptr. X is kept.
 hash_ptr 
         lda #0
         sta lptr
@@ -274,7 +313,17 @@ hash_ptr
         rts
 
 ; ---------------------------------------------------------------------
-; build_hash: table[hash(o[s..s+7])] = s  for all s  (last one wins)
+; build_hash
+;   Indexes the original for move detection. For each indexed
+;   position s it hashes bytes s..s+7 and stores s in the table (a
+;   later position with the same hash replaces an earlier one). To
+;   keep the 4096 entries useful on big files only every Nth position
+;   is indexed: N = 1 below 4K, rising to 16 near 64K.
+;
+;   In:      Original in store 0; OL = its length, 8 to 65535 bytes.
+;   Out:     Hash table $2000-$3FFF filled; hmask = N - 1.
+;   Changes: A, X, Y, pos (store 0), hs_lo, hs_hi, ring, tmp, lptr;
+;            prints a dot every 1K.
 !zone build_hash
 build_hash 
         lda OL+1                ; stride grows with size: ~1 entry per slot
@@ -367,7 +416,22 @@ build_hash
 .done   rts
 
 ; ---------------------------------------------------------------------
-; generate: main diff loop
+; generate
+;   Writes the patch in a single forward pass over the modified file.
+;   At each offset gP: a byte equal to the original at the same
+;   offset costs nothing (up to 4 are held in PENDBUF in case another
+;   change follows, as data is cheaper than a new address record). A
+;   different byte first tries a block move (try_copy); failing that
+;   it is written as data. Ends with the end record (lengths and
+;   checksums).
+;
+;   In:      mode = 0 with both files in stores 0 and 4, or mode = 1
+;            with both readers at the start of their files. cancopy =
+;            1 if build_hash ran. Patch file open, writer reset.
+;   Out:     Complete patch written (still to be flushed by
+;            close_out); ncopy = number of moves.
+;   Changes: Everything in PATCHGEN's zero page, A, X, Y; prints a
+;            dot every 1K; checks RUN/STOP every 256 bytes.
 !zone generate
 generate 
         lda #0
@@ -523,6 +587,13 @@ generate
         lda rd_sh
         jmp wr_byte
 
+; ---------------------------------------------------------------------
+; wr_len4
+;   Writes a reader's byte count as 4 bytes, low byte first (used in
+;   the end record).
+;
+;   In:      X = reader.
+;   Changes: A (= 0 on exit). X and Y are kept.
 wr_len4 
         lda rd_l0,x
         jsr wr_byte
@@ -534,6 +605,14 @@ wr_len4
         jmp wr_byte
 
 ; ---------------------------------------------------------------------
+
+; ---------------------------------------------------------------------
+; emit_data
+;   Writes one data byte to the patch, doubling it if it is the
+;   escape byte $80.
+;
+;   In:      A = byte.
+;   Changes: Nothing: A, X and Y are kept.
 !zone emit
 emit_data                       ; A = byte
         cmp #ESC
@@ -541,6 +620,13 @@ emit_data                       ; A = byte
         jsr wr_byte
 .w      jmp wr_byte
 
+; ---------------------------------------------------------------------
+; flush_pend
+;   Writes the identical bytes held in PENDBUF as data.
+;
+;   In:      PENDBUF[0 .. npend-1].
+;   Out:     npend = 0.
+;   Changes: A, Y. X is kept.
 flush_pend 
         ldy #0
 .l      cpy npend
@@ -553,6 +639,15 @@ flush_pend
         sta npend
         rts
 
+; ---------------------------------------------------------------------
+; emit_addr
+;   Writes an address record that moves the patch cursor to gP, in
+;   the shortest form: $80 $08 (offset below 256), $80 $10 (below
+;   64K) or $80 $20 (32-bit).
+;
+;   In:      gP.
+;   Out:     insync = 1, npend = 0.
+;   Changes: A. X and Y are kept.
 !zone emit_addr
 emit_addr                       ; cursor := gP
         lda #ESC
@@ -589,6 +684,14 @@ emit_addr                       ; cursor := gP
         sta npend
         rts
 
+; ---------------------------------------------------------------------
+; emit_copy
+;   Writes a block-move record: $80 $40, source offset (4 bytes),
+;   length (2 bytes).
+;
+;   In:      cS = source offset in the original, cL = length.
+;   Out:     ncopy + 1.
+;   Changes: A. X and Y are kept.
 !zone emit_copy
 emit_copy 
         lda #ESC
@@ -613,11 +716,21 @@ emit_copy
 .x      rts
 
 ; ---------------------------------------------------------------------
-; try_copy: look for a run of >= MINCOPY bytes at gP in the modified
-; file that also exists somewhere in the original.  Candidates:
-;   1. same displacement as the previous move (shifted code)
-;   2. last place the next 8 bytes were seen (hash table)
-; C=1 -> cS/cL hold the move
+; try_copy
+;   Looks for a block move at gP: a run of at least MINCOPY (12)
+;   bytes of the modified file that also exists somewhere in the
+;   original. Two candidate sources are measured and the longer one
+;   kept: 1. the same displacement as the previous move (catches code
+;   shifted by an insertion or deletion); 2. where the hash table
+;   last saw the next 8 bytes.
+;
+;   In:      gP = offset of a byte that differs from the original.
+;            Both files in stores 0 and 4; OL, ML; hash table built.
+;   Out:     C=1: cS = source offset, cL = length of the move; delta
+;            and hasdelta updated for next time. C=0: no move worth
+;            making.
+;   Changes: A, X, Y, cand, cL, cS, mlen, mmax, pos (both stores),
+;            hs_lo, hs_hi, lptr, tmp, tmp2, tmp3.
 !zone try_copy
 try_copy 
         lda #0
@@ -710,8 +823,19 @@ try_copy
         inc pos+6
 .i      rts
 
+; ---------------------------------------------------------------------
+; eval_cand
+;   Measures how far the original from offset cand matches the
+;   modified file from gP, and keeps the result if it beats the best
+;   so far. The length is capped at the end of either file and at
+;   65535.
+;
+;   In:      cand (3 bytes), gP, OL, ML; cS/cL = best match so far.
+;   Out:     cS/cL replaced if this match is longer. A cand at or
+;            past the end of the original is ignored.
+;   Changes: A, X, mlen, mmax, pos (both stores), tmp, tmp2. Y is
+;            kept.
 !zone eval_cand
-; eval_cand: measure match at cand; keep it if longer than cL
 eval_cand 
         lda cand+2              ; cand must be < OL
         cmp OL+2
