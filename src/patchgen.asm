@@ -61,15 +61,20 @@ cancopy = $66
 hs_lo   = $67
 hs_hi   = $68
 ring    = $19E8                 ; 8 bytes (RAM)
-hmask   = $71                   ; index every (hmask+1)th position
+hmask   = $71                   ; 2  index every (hmask+1)th position
+big     = $73                   ; 1 = original >= 64K: index has a 3rd byte
+hb_pg   = $74                   ; 2  REU page of the 3rd-byte table (4K)
+hbyte   = $76                   ; 3rd byte being moved to/from the REU
+reu_free= $77                   ; 2  first REU page after the loaded files
 
 ; ---------------------------------------------------------------------
 ; main
 ;   PATCHGEN main flow: asks for the three file names, opens the
 ;   files (the patch file is created first, so an existing name fails
 ;   before any slow work), loads both files if they fit (load_both),
-;   indexes the original for move detection (build_hash), writes the
-;   patch (generate), closes it and prints the statistics.
+;   indexes the original for move detection (build_hash; an original
+;   of 64K or more also needs 4K of REU free after the two files),
+;   writes the patch (generate), closes it and prints the statistics.
 ;
 ;   In:      JMPed to from entry.
 ;   Out:     Never returns: ends at cleanup.
@@ -113,8 +118,9 @@ main
         lda #0
         sta cancopy
         lda mode
-        bne .gen
-        lda #LFN_IN0            ; images are in memory, free the drive
+        beq .mem
+        jmp .gen
+.mem    lda #LFN_IN0            ; images are in memory, free the drive
         jsr CLOSE
         lda #LFN_IN1
         jsr CLOSE
@@ -128,9 +134,31 @@ main
         jsr prwhere
         lda #13
         jsr CHROUT
-        lda OL+2                ; block moves need original < 64K
-        bne .gen
-        lda OL+1
+        lda #0
+        sta big
+        lda OL+2                ; original < 64K: 2-byte index in RAM
+        beq .small
+        clc                     ; >= 64K: the index needs a 3rd byte per
+        lda reu_free            ; entry, a 4K table in the REU after the
+        adc #16                 ; two files.  Room for 16 more pages?
+        tax
+        lda reu_free+1
+        adc #0
+        cmp reu_banks
+        bcc .room
+        bne .noroom
+        txa
+        beq .room
+.noroom jsr pinl
+        !text "NO REU ROOM FOR INDEX: BLOCK MOVES OFF",0
+        jmp .g2
+.room   lda reu_free
+        sta hb_pg
+        lda reu_free+1
+        sta hb_pg+1
+        inc big
+        jmp .bh
+.small  lda OL+1
         bne .bh
         lda OL
         cmp #8
@@ -188,9 +216,10 @@ main
 ;
 ;   In:      Readers 0 (original) and 1 (modified) open and reset.
 ;   Out:     mode = 0: original in store 0, modified in store 4, OL
-;            and ML = their lengths, both files read to the end. mode
-;            = 1: no room; both files reopened from the start, to be
-;            compared straight from disk.
+;            and ML = their lengths, both files read to the end;
+;            reu_free = first REU page after the files held there (0
+;            without an REU). mode = 1: no room; both files reopened
+;            from the start, to be compared straight from disk.
 ;   Changes: A, X, Y and the store and reader variables.
 !zone load_both
 load_both 
@@ -206,7 +235,12 @@ load_both
         sta ld_rd
         ldx #0
         jsr store_load
-        bcs .stream
+        bcc .o0
+        jmp .stream
+.o0     lda ld_pg               ; REU free after the original
+        sta reu_free
+        lda ld_pg+1
+        sta reu_free+1
         ldx #4                  ; modified -> REU after original
         lda ld_pg
         ldy ld_pg+1
@@ -215,8 +249,13 @@ load_both
         sta ld_rd
         ldx #4
         jsr store_load
-        bcc .ok
-        ldx #1                  ; REU full: modified -> RAM instead
+        bcs .tram
+        lda ld_pg               ; REU free after both files
+        sta reu_free
+        lda ld_pg+1
+        sta reu_free+1
+        jmp .ok
+.tram   ldx #1                  ; REU full: modified -> RAM instead
         jsr reopen
         ldx #4
         lda #RAMBASE
@@ -227,7 +266,10 @@ load_both
         jsr store_load
         bcc .ok
         bcs .stream
-.ram    ldx #0
+.ram    lda #0                  ; no REU
+        sta reu_free
+        sta reu_free+1
+        ldx #0
         lda #RAMBASE
         jsr st_ram
         lda #0
@@ -313,33 +355,76 @@ hash_ptr
         rts
 
 ; ---------------------------------------------------------------------
+; hb_addr
+;   Sets up a 1-byte REU transfer between hbyte and the third-byte
+;   table entry for the current hash. Only used when the original is
+;   64K or more: the table is 4096 bytes in the REU at page hb_pg,
+;   indexed by the low 12 bits of the hash, like HASHLO/HASHHI.
+;
+;   In:      hs_lo, hs_hi, hb_pg.
+;   Out:     reu_c, reu_a and reu_len ready for reu_dma (CMD_STASH to
+;            store hbyte, CMD_FETCH to load it).
+;   Changes: A. X and Y are kept.
+hb_addr
+        lda #<hbyte
+        sta reu_c
+        lda #>hbyte
+        sta reu_c+1
+        lda hs_lo
+        sta reu_a
+        lda hs_hi
+        and #$0F
+        clc
+        adc hb_pg
+        sta reu_a+1
+        lda hb_pg+1
+        adc #0
+        sta reu_a+2
+        lda #1
+        sta reu_len
+        lda #0
+        sta reu_len+1
+        rts
+
+; ---------------------------------------------------------------------
 ; build_hash
 ;   Indexes the original for move detection. For each indexed
 ;   position s it hashes bytes s..s+7 and stores s in the table (a
 ;   later position with the same hash replaces an earlier one). To
 ;   keep the 4096 entries useful on big files only every Nth position
-;   is indexed: N = 1 below 4K, rising to 16 near 64K.
+;   is indexed: N is the smallest power of 2 that leaves fewer than
+;   4096 indexed positions (N = 1 below 4K, 16 near 64K, 64 for a
+;   full 1541 disk). Positions are stored as low/high bytes in RAM;
+;   for an original of 64K or more (big = 1) the third byte goes to a
+;   4K table in the REU (see hb_addr).
 ;
-;   In:      Original in store 0; OL = its length, 8 to 65535 bytes.
-;   Out:     Hash table $2000-$3FFF filled; hmask = N - 1.
-;   Changes: A, X, Y, pos (store 0), hs_lo, hs_hi, ring, tmp, lptr;
-;            prints a dot every 1K.
+;   In:      Original in store 0; OL = its length, at least 8 bytes.
+;            If big = 1: hb_pg = REU page with 16 free pages.
+;   Out:     Hash table $2000-$3FFF (and the REU table) filled;
+;            hmask (2 bytes) = N - 1.
+;   Changes: A, X, Y, pos (store 0), hs_lo, hs_hi, ring, cand, tmp,
+;            tmp2, lptr, REU variables; prints a dot every 1K.
 !zone build_hash
 build_hash 
-        lda OL+1                ; stride grows with size: ~1 entry per slot
-        ldx #0
-.st     cmp #$10
-        bcc .sd
-        lsr
-        pha
-        txa
-        sec
-        rol
-        tax
-        pla
-        jmp .st
-.sd     stx hmask
+        lda OL+1                ; stride grows with size: ~1 entry per
+        sta tmp                 ; slot.  Halve OL/256 until it is below
+        lda OL+2                ; 16, doubling the stride each time.
+        sta tmp2
         lda #0
+        sta hmask
+        sta hmask+1
+.st     lda tmp2
+        bne .sh
+        lda tmp
+        cmp #$10
+        bcc .sd
+.sh     lsr tmp2
+        ror tmp
+        sec
+        rol hmask
+        rol hmask+1
+        jmp .st
+.sd     lda #0
         tay
         sta lptr
         ldx #>HASHLO
@@ -366,26 +451,42 @@ build_hash
         lda pos
         cmp #8
         bne .first
-.l      lda pos                 ; only positions s with s & hmask == 0
-        sec
+.l      sec                     ; s = pos-8 (cand is free until
+        lda pos                 ; generate runs)
         sbc #8
-        and hmask
-        bne .skip
-        jsr hash_ptr            ; table[h] = pos-8
-        sec
-        lda pos
-        sbc #8
-        sta (lptr),y
+        sta cand
         lda pos+1
         sbc #0
-        tax
+        sta cand+1
+        lda pos+2
+        sbc #0
+        sta cand+2
+        lda cand                ; only positions s with s & hmask == 0
+        and hmask
+        bne .skip
+        lda cand+1
+        and hmask+1
+        bne .skip
+        jsr hash_ptr            ; table[h] = s
+        lda cand
+        sta (lptr),y
         lda lptr+1
         clc
         adc #>(HASHHI-HASHLO)
         sta lptr+1
-        txa
+        lda cand+1
         sta (lptr),y
-.skip   lda pos+1               ; done when pos == OL
+        lda big                 ; 3rd byte, original >= 64K only
+        beq .skip
+        lda cand+2
+        sta hbyte
+        jsr hb_addr
+        lda #CMD_STASH
+        jsr reu_dma
+.skip   lda pos+2               ; done when pos == OL
+        cmp OL+2
+        bne .more
+        lda pos+1
         cmp OL+1
         bne .more
         lda pos
@@ -407,7 +508,9 @@ build_hash
         inc pos
         bne .l
         inc pos+1
-        lda pos+1
+        bne .dt
+        inc pos+2
+.dt     lda pos+1
         and #3
         bne .l
         lda #'.'
@@ -725,12 +828,13 @@ emit_copy
 ;   last saw the next 8 bytes.
 ;
 ;   In:      gP = offset of a byte that differs from the original.
-;            Both files in stores 0 and 4; OL, ML; hash table built.
+;            Both files in stores 0 and 4; OL, ML; hash table built
+;            (with its REU third-byte table if big = 1).
 ;   Out:     C=1: cS = source offset, cL = length of the move; delta
 ;            and hasdelta updated for next time. C=0: no move worth
 ;            making.
 ;   Changes: A, X, Y, cand, cL, cS, mlen, mmax, pos (both stores),
-;            hs_lo, hs_hi, lptr, tmp, tmp2, tmp3.
+;            hs_lo, hs_hi, lptr, tmp, tmp2, tmp3, hbyte, REU variables.
 !zone try_copy
 try_copy 
         lda #0
@@ -794,7 +898,14 @@ try_copy
         sta cand+1
         lda #0
         sta cand+2
-        jsr eval_cand
+        lda big                 ; original >= 64K: 3rd byte from the REU
+        beq .ev
+        jsr hb_addr
+        lda #CMD_FETCH
+        jsr reu_dma
+        lda hbyte
+        sta cand+2
+.ev     jsr eval_cand
 .decide lda cL+1
         bne .yes
         lda cL

@@ -50,9 +50,11 @@ Rules:
 The end record lets PATCHAPPLY report whether you gave it the right original (`MATCHES PATCH` or `NOT THE FILE THIS PATCH WAS MADE FOR`). It also verifies the result's length and checksum (`VERIFIED OK`).
 
 ## Relocated-block detection (the bonus)
-When both files are in memory and the original is under 64 KB, PATCHGEN finds code that you moved, and code shifted by an insertion or deletion. A matched block becomes an 8-byte `$80 $40` move record instead of being re-sent byte by byte.
+When both files are in memory (REU or RAM), PATCHGEN finds code that you moved, and code shifted by an insertion or deletion. A matched block becomes an 8-byte `$80 $40` move record instead of being re-sent byte by byte.
 
-1. **Index the original.** It builds a 4096-entry table using a rolling hash over every 8-byte window. The hash is the cyclic-polynomial ("buzhash") kind, so sliding the window costs a rotate and two XORs. To keep the table useful on big files, only every Nth position is indexed. N is 1 for files under 4 KB and rises to 16 near 64 KB, so the table holds roughly one entry per slot.
+1. **Index the original.** It builds a 4096-entry table using a rolling hash over every 8-byte window. The hash is the cyclic-polynomial ("buzhash") kind, so sliding the window costs a rotate and two XORs. To keep the table useful on big files, only every Nth position is indexed, so the table holds roughly one entry per slot. N is 1 for files under 4 KB, 16 near 64 KB, and 64 for a full 1541 disk.
+   * For an original under 64 KB the table lives in C64 RAM.
+   * For an original of 64 KB or more, each entry needs a third byte. Those bytes go in a 4 KB table in the REU, straight after the two files.
 2. **Two candidates per changed byte.** At every byte that differs from the original at the same offset, it tries:
    * the *same displacement as the last move*, which catches everything after an insertion or deletion immediately;
    * the hash-table hit for the next 8 bytes.
@@ -89,7 +91,11 @@ Note: REU size detection writes one byte at the start of each 64 KB bank, so any
 
 ## Limits
 * Files up to 16 MB (24-bit internally; 32-bit fields in the format).
-* Block-move *detection* (PATCHGEN) needs the original under 64 KB and both files held in REU/RAM. Applying moves (PATCHAPPLY) works with any amount of memory.
+* Block-move *detection* (PATCHGEN) needs both files held in REU or RAM.
+  * Without an REU that means both files together fit in 36 KB of RAM.
+  * With an REU, originals of any size work, as long as 4 KB of REU is left free after both files for the index. If it isn't, PATCHGEN prints `NO REU ROOM FOR INDEX: BLOCK MOVES OFF` and still makes a correct patch, just without move records.
+  * On big originals the index covers every Nth position, so a moved block is spotted up to N-1 bytes after it starts. Those bytes go into the patch as data, and very short moved blocks may be missed. N is 16 near 64 KB and 64 for a full 1541 disk.
+* Applying moves (PATCHAPPLY) works with any amount of memory.
 * The 1541 handles the 3 open files plus the command channel. When the files fit in memory, the inputs are closed right after loading.
 * Speed: stock KERNAL serial I/O (about 400 bytes/s) dominates. On a 50 KB file the CPU side of PATCHGEN takes about 10M instructions (roughly 30 s at 1 MHz), and reading the two files takes a few minutes. JiffyDOS or other fast-serial ROMs help a lot.
 
@@ -107,7 +113,7 @@ Note: REU size detection writes one byte at the start of each 64 KB bank, so any
 acme -f cbm -o patchgen.prg   patchgen.asm
 acme -f cbm -o patchapply.prg patchapply.asm
 ```
-Run these from the `src` folder (`common.asm`, `splash.asm` and `splash_data.asm` are pulled in with `!source`). The main code (up to the `code_end` label) must end below `$1900`. Currently it ends at `$15A5` for PATCHGEN and `$13FD` for PATCHAPPLY. The title-screen code and data after it only run once at start-up, before that memory is reused.
+Run these from the `src` folder (`common.asm`, `splash.asm` and `splash_data.asm` are pulled in with `!source`). The main code (up to the `code_end` label) must end below `$1900`. Currently it ends at `$1683` for PATCHGEN and `$13FD` for PATCHAPPLY. The title-screen code and data after it only run once at start-up, before that memory is reused.
 
 ## How it was tested
 No real C64 or VICE was available, so the programs were tested in a purpose-built harness (`tools/`):
@@ -121,7 +127,8 @@ Cases covered:
 * REU of 128/256/512 KB, the RAM-only path and the streaming path in both programs;
 * 70 KB files with 32-bit offsets;
 * overwrite refusal, missing files and a wrong original;
-* move patches applied without an REU to a 60 KB original, so move sources lie beyond the 44 KB held in RAM, including a backward move that forces a rewind.
+* move patches applied without an REU to a 60 KB original, so move sources lie beyond the 44 KB held in RAM, including a backward move that forces a rewind;
+* move detection on originals over 64 KB (`tools/test_big.py`): a block moved from offset 90 KB to 10 KB in a 100 KB file, an insertion in a 70 KB file, and an REU too full for the index.
 
 Every result was byte-identical, and every patch decoded correctly with the independent decoder.
 
